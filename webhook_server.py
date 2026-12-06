@@ -111,11 +111,24 @@ def create_app(store, telegram, broker, run_async=None):
         )
 
         load_number = clean_digits(data.get("load_number"))
-        # Anveo принимает MC ровно из 8 цифр, клиент добавляет нули спереди: 00123456 -> 123456
-        mc_number = clean_digits(data.get("mc_number")).lstrip("0")
+        mc_raw = data.get("mc_number", "")
+
+        # Anveo может отправить 4-8 цифр. Убираем нули спереди, но проверяем что не пусто.
+        if mc_raw and "$[" not in str(mc_raw):  # Игнорируем буквальные $[MC]$ переменные
+            mc_number = clean_digits(mc_raw).lstrip("0") or clean_digits(mc_raw)
+        else:
+            mc_number = ""
+
         caller = str(data.get("caller_number", "")).strip()[:40]
 
+        # Логируем все звонки явно в stdout для Render логов
+        import sys
+        print(f"ANVEO CALL load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw}",
+              file=sys.stdout, flush=True)
+
         if not load_number or not mc_number:
+            print(f"ANVEO REJECTED empty load_number={load_number} or mc_number={mc_number}",
+                  file=sys.stdout, flush=True)
             return jsonify(error="load_number and mc_number are required"), 400
 
         sent, error = handle_call(load_number, mc_number, caller)

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: nana-v2
+    env: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT app:app
+    envVars:
+      - key: DATA_DIR
+        scope: build_and_runtime
+        value: /var/data
+    disk:
+      name: nana-data
+      mountPath: /var/data
+      sizeGB: 1
