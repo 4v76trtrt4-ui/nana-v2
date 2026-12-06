@@ -30,6 +30,7 @@ class BotHandler:
         self.parser = SimpleParser()
 
     def handle_update(self, telegram, update):
+        import sys
         message = update.get("message")
         if not message:
             return
@@ -44,11 +45,17 @@ class BotHandler:
         group_name = chat.get("title") or chat.get("first_name") or "Unknown"
         command = text.split()[0].split("@")[0].lower()
 
+        print(f"[BOT] Update received: chat_id={chat_id}, group={group_name}, command={command}, text={text[:50]}",
+              file=sys.stdout, flush=True)
+
         if command == "/load":
+            print(f"[BOT] Processing /load command in group {group_name}", file=sys.stdout, flush=True)
             self._handle_load(telegram, chat_id, group_name, text, message.get("reply_to_message"))
         elif command == "/unload":
+            print(f"[BOT] Processing /unload command", file=sys.stdout, flush=True)
             self._handle_unload(telegram, chat_id, text)
         elif command == "/loads":
+            print(f"[BOT] Processing /loads command", file=sys.stdout, flush=True)
             self._handle_loads(telegram, chat_id)
 
     def _handle_load(self, telegram, chat_id, group_name, text, reply):

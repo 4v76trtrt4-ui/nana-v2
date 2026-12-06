@@ -101,7 +101,12 @@ def create_app(store, telegram, broker, run_async=None):
     @app.route("/zoom/call", methods=["GET", "POST"])
     @app.route("/anveo/call", methods=["GET", "POST"])
     def zoom_call():
+        import sys
+        print(f"[ANVEO] Request received: method={request.method}, args={dict(request.args)}",
+              file=sys.stdout, flush=True)
+
         if not authorized():
+            print(f"[ANVEO] REJECTED: Authorization failed", file=sys.stdout, flush=True)
             return jsonify(error="unauthorized"), 401
 
         data = (
@@ -122,22 +127,29 @@ def create_app(store, telegram, broker, run_async=None):
         caller = str(data.get("caller_number", "")).strip()[:40]
 
         # Логируем все звонки явно в stdout для Render логов
-        import sys
-        print(f"ANVEO CALL load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw}",
+        print(f"[ANVEO] CALL: load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw}",
               file=sys.stdout, flush=True)
 
         if not load_number or not mc_number:
-            print(f"ANVEO REJECTED empty load_number={load_number} or mc_number={mc_number}",
+            print(f"[ANVEO] REJECTED: empty load_number={load_number} or mc_number={mc_number}",
                   file=sys.stdout, flush=True)
             return jsonify(error="load_number and mc_number are required"), 400
 
+        print(f"[ANVEO] Processing: load={load_number}, mc={mc_number}, caller={caller}",
+              file=sys.stdout, flush=True)
+
         sent, error = handle_call(load_number, mc_number, caller)
 
+        print(f"[ANVEO] Result: sent={sent}, error={error}", file=sys.stdout, flush=True)
+
         if error == "telegram failed":
+            print(f"[ANVEO] FAILED: Telegram send error", file=sys.stdout, flush=True)
             return jsonify(error=error), 502
         if error:
+            print(f"[ANVEO] FAILED: {error}", file=sys.stdout, flush=True)
             return jsonify(error=error), 404
 
+        print(f"[ANVEO] SUCCESS: Sent to {sent} groups", file=sys.stdout, flush=True)
         return jsonify(status="sent", groups=sent)
 
     return app
