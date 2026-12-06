@@ -12,15 +12,17 @@ def clean_digits(value):
 
 
 def build_message(load_number, mc_number, caller, route, broker, unregistered):
-    lines = ["📞 Incoming call", f"Load #: {load_number}"]
+    lines = ["📞 Incoming call"]
+
+    if caller:
+        lines.append(f"☎️ Caller: {caller}")
+
+    lines.append(f"Load #: {load_number}")
 
     if route:
         lines.append(f"Route: {route}")
 
     lines.append(f"MC #: {mc_number}")
-
-    if caller:
-        lines.append(f"Caller: {caller}")
 
     if unregistered:
         lines += ["", f"⚠️ Load #{load_number} is not registered in any group."]
@@ -124,10 +126,13 @@ def create_app(store, telegram, broker, run_async=None):
         else:
             mc_number = ""
 
-        caller = str(data.get("caller_number", "")).strip()[:40]
+        # Попробуем получить номер звонящего из разных возможных полей
+        caller = (
+            str(data.get("caller_number") or data.get("caller") or data.get("phone") or "").strip()[:40]
+        )
 
         # Логируем все звонки явно в stdout для Render логов
-        print(f"[ANVEO] CALL: load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw}",
+        print(f"[ANVEO] CALL: load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw} data_keys={list(data.keys())}",
               file=sys.stdout, flush=True)
 
         if not load_number or not mc_number:
