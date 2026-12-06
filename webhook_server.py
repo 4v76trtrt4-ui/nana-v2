@@ -1,0 +1,130 @@
+import hmac
+import re
+
+from flask import Flask, jsonify, request
+
+from bot import format_route
+from settings import env
+
+
+def clean_digits(value):
+    return re.sub(r"\D", "", str(value or ""))
+
+
+def build_message(load_number, mc_number, caller, route, broker, unregistered):
+    lines = ["📞 Incoming call", f"Load #: {load_number}"]
+
+    if route:
+        lines.append(f"Route: {route}")
+
+    lines.append(f"MC #: {mc_number}")
+
+    if caller:
+        lines.append(f"Caller: {caller}")
+
+    if unregistered:
+        lines += ["", f"⚠️ Load #{load_number} is not registered in any group."]
+
+    lines.append("")
+
+    if broker is None:
+        lines.append("ℹ️ Broker lookup is not configured.")
+    elif "error" in broker:
+        lines.append(f"⚠️ Broker lookup failed: {broker['error']}")
+    else:
+        lines.append(f"🏢 {broker.get('name') or 'Company name not found'}")
+
+        emails = broker.get("emails", [])[:10]
+        phones = broker.get("phones", [])[:10]
+
+        lines.append("✉️ " + (", ".join(emails) if emails else "no emails found"))
+        lines.append("☎️ " + (", ".join(phones) if phones else "no phones found"))
+
+    return "\n".join(lines)
+
+
+def process_call(store, telegram, broker, load_number, mc_number, caller):
+    """Ищет группы по load, контакты по MC и отправляет в Telegram.
+    Возвращает (сколько групп получили сообщение, текст ошибки или None)."""
+    groups = store.groups_for_load(load_number)
+    broker_result = broker.lookup(mc_number)
+
+    if groups:
+        targets = [(group["chat_id"], format_route(group)) for group in groups]
+    else:
+        default_chat = env("TELEGRAM_CHAT_ID")
+        targets = [(default_chat, "")] if default_chat else []
+
+    if not targets:
+        store.log_call(load_number, mc_number, caller, 0)
+        return 0, "load not registered and no default chat set"
+
+    sent = 0
+    for chat_id, route in targets:
+        text = build_message(
+            load_number, mc_number, caller, route, broker_result, unregistered=not groups
+        )
+        if telegram.send_message(chat_id, text):
+            sent += 1
+
+    store.log_call(load_number, mc_number, caller, sent)
+
+    if sent == 0:
+        return 0, "telegram failed"
+
+    return sent, None
+
+
+def create_app(store, telegram, broker, run_async=None):
+    app = Flask(__name__)
+
+    def handle_call(load_number, mc_number, caller):
+        return process_call(store, telegram, broker, load_number, mc_number, caller)
+
+    from twilio_ivr import register_twilio
+
+    register_twilio(app, handle_call, run_async)
+
+    from vonage_ivr import register_vonage
+
+    register_vonage(app, handle_call, run_async)
+
+    def authorized():
+        secret = env("WEBHOOK_SECRET")
+        given = request.headers.get("X-Webhook-Secret") or request.args.get("key", "")
+        return bool(secret) and hmac.compare_digest(given, secret)
+
+    @app.get("/health")
+    def health():
+        return jsonify(status="ok")
+
+    @app.route("/zoom/call", methods=["GET", "POST"])
+    @app.route("/anveo/call", methods=["GET", "POST"])
+    def zoom_call():
+        if not authorized():
+            return jsonify(error="unauthorized"), 401
+
+        data = (
+            request.get_json(silent=True)
+            or request.form.to_dict()
+            or {k: v for k, v in request.args.items() if k != "key"}
+        )
+
+        load_number = clean_digits(data.get("load_number"))
+        # Anveo принимает MC ровно из 8 цифр, клиент добавляет нули спереди: 00123456 -> 123456
+        mc_number = clean_digits(data.get("mc_number")).lstrip("0")
+        caller = str(data.get("caller_number", "")).strip()[:40]
+
+        if not load_number or not mc_number:
+            return jsonify(error="load_number and mc_number are required"), 400
+
+        sent, error = handle_call(load_number, mc_number, caller)
+
+        if error == "telegram failed":
+            return jsonify(error=error), 502
+        if error:
+            return jsonify(error=error), 404
+
+        return jsonify(status="sent", groups=sent)
+
+    return app
