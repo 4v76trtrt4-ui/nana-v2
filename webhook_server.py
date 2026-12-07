@@ -4,6 +4,7 @@ import re
 from flask import Flask, jsonify, request
 
 from bot import format_route
+from carrier_archive import archive as carrier_archive
 from settings import env
 
 
@@ -11,7 +12,7 @@ def clean_digits(value):
     return re.sub(r"\D", "", str(value or ""))
 
 
-def build_message(load_number, mc_number, caller, route, broker, unregistered):
+def build_message(load_number, mc_number, caller, route, broker, unregistered, archive_info=None):
     lines = ["📞 Incoming call", f"Load #: {load_number}"]
 
     if route:
@@ -40,6 +41,17 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered):
         lines.append("✉️ " + (", ".join(emails) if emails else "no emails found"))
         lines.append("☎️ " + (", ".join(phones) if phones else "no phones found"))
 
+    if archive_info:
+        lines += ["", "🗂 Из архива (не проверено):"]
+        if archive_info.get("name"):
+            lines.append(f"🏢 {archive_info['name']}")
+        emails = archive_info.get("emails", [])[:10]
+        phones = archive_info.get("phones", [])[:10]
+        if emails:
+            lines.append("✉️ " + ", ".join(emails))
+        if phones:
+            lines.append("☎️ " + ", ".join(phones))
+
     return "\n".join(lines)
 
 
@@ -48,6 +60,11 @@ def process_call(store, telegram, broker, load_number, mc_number, caller):
     Возвращает (сколько групп получили сообщение, текст ошибки или None)."""
     groups = store.groups_for_load(load_number)
     broker_result = broker.lookup(mc_number)
+    try:
+        archive_result = carrier_archive.lookup(mc_number)
+    except Exception as error:  # архив не должен ломать звонок
+        print(f"[ARCHIVE] lookup failed: {error}", flush=True)
+        archive_result = None
 
     if groups:
         targets = [(group["chat_id"], format_route(group)) for group in groups]
@@ -62,7 +79,8 @@ def process_call(store, telegram, broker, load_number, mc_number, caller):
     sent = 0
     for chat_id, route in targets:
         text = build_message(
-            load_number, mc_number, caller, route, broker_result, unregistered=not groups
+            load_number, mc_number, caller, route, broker_result, unregistered=not groups,
+            archive_info=archive_result,
         )
         if telegram.send_message(chat_id, text):
             sent += 1
