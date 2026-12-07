@@ -5,6 +5,7 @@ from flask import Flask, jsonify, request
 
 from bot import format_route
 from carrier_archive import archive as carrier_archive
+from dotlookup_lookup import dotlookup as dotlookup_client
 from settings import env
 
 
@@ -12,7 +13,8 @@ def clean_digits(value):
     return re.sub(r"\D", "", str(value or ""))
 
 
-def build_message(load_number, mc_number, caller, route, broker, unregistered, archive_info=None):
+def build_message(load_number, mc_number, caller, route, broker, unregistered,
+                  archive_info=None, external_info=None):
     lines = ["📞 Incoming call", f"Load #: {load_number or 'not provided'}"]
 
     if route:
@@ -54,6 +56,20 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered, a
         if phones:
             lines.append("☎️ " + ", ".join(phones))
 
+    if external_info is not None:
+        lines += ["", "🌐 DotLookup (внешний источник, не проверено):"]
+        if "error" in external_info:
+            lines.append(f"⚠️ DotLookup недоступен: {external_info['error']}")
+        elif external_info.get("found") is False:
+            lines.append("нет данных по этому MC")
+        else:
+            if external_info.get("name"):
+                lines.append(f"🏢 {external_info['name']}")
+            emails = external_info.get("emails", [])[:10]
+            phones = external_info.get("phones", [])[:10]
+            lines.append("✉️ " + (", ".join(emails) if emails else "no emails found"))
+            lines.append("☎️ " + (", ".join(phones) if phones else "no phones found"))
+
     return "\n".join(lines)
 
 
@@ -67,6 +83,11 @@ def process_call(store, telegram, broker, load_number, mc_number, caller):
     except Exception as error:  # архив не должен ломать звонок
         print(f"[ARCHIVE] lookup failed: {error}", flush=True)
         archive_result = None
+    try:
+        external_result = dotlookup_client.lookup(mc_number)  # всегда, даже если в архиве есть
+    except Exception as error:  # внешний источник не должен ломать звонок
+        print(f"[DOTLOOKUP] lookup crashed: {error}", flush=True)
+        external_result = {"error": "внутренняя ошибка"}
 
     if groups:
         targets = [(group["chat_id"], format_route(group)) for group in groups]
@@ -82,7 +103,7 @@ def process_call(store, telegram, broker, load_number, mc_number, caller):
     for chat_id, route in targets:
         text = build_message(
             load_number, mc_number, caller, route, broker_result, unregistered=not groups,
-            archive_info=archive_result,
+            archive_info=archive_result, external_info=external_result,
         )
         if telegram.send_message(chat_id, text):
             sent += 1

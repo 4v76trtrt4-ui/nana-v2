@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["WEBHOOK_SECRET"] = "s3cret"
 os.environ["TELEGRAM_CHAT_ID"] = "999"
 os.environ["DATA_DIR"] = tempfile.mkdtemp()
+os.environ["DOTLOOKUP_ENABLED"] = "0"  # тестам не нужна сеть; см. tests/test_dotlookup.py
 
 import broker_lookup  # noqa: E402
 from bot import BotHandler  # noqa: E402
