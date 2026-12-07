@@ -13,7 +13,7 @@ def clean_digits(value):
 
 
 def build_message(load_number, mc_number, caller, route, broker, unregistered, archive_info=None):
-    lines = ["📞 Incoming call", f"Load #: {load_number}"]
+    lines = ["📞 Incoming call", f"Load #: {load_number or 'not provided'}"]
 
     if route:
         lines.append(f"Route: {route}")
@@ -23,8 +23,10 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered, a
     if caller:
         lines.append(f"Caller: {caller}")
 
-    if unregistered:
+    if unregistered and load_number:
         lines += ["", f"⚠️ Load #{load_number} is not registered in any group."]
+    elif unregistered:
+        lines += ["", "⚠️ Load # was not provided in the call."]
 
     lines.append("")
 
@@ -58,7 +60,7 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered, a
 def process_call(store, telegram, broker, load_number, mc_number, caller):
     """Ищет группы по load, контакты по MC и отправляет в Telegram.
     Возвращает (сколько групп получили сообщение, текст ошибки или None)."""
-    groups = store.groups_for_load(load_number)
+    groups = store.groups_for_load(load_number) if load_number else []
     broker_result = broker.lookup(mc_number)
     try:
         archive_result = carrier_archive.lookup(mc_number)
@@ -148,10 +150,11 @@ def create_app(store, telegram, broker, run_async=None):
         print(f"[ANVEO] CALL: load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw}",
               file=sys.stdout, flush=True)
 
-        if not load_number or not mc_number:
-            print(f"[ANVEO] REJECTED: empty load_number={load_number} or mc_number={mc_number}",
+        # load_number необязателен: звонок без load всё равно уходит в дефолтный чат
+        if not mc_number:
+            print(f"[ANVEO] REJECTED: empty mc_number (load={load_number})",
                   file=sys.stdout, flush=True)
-            return jsonify(error="load_number and mc_number are required"), 400
+            return jsonify(error="mc_number is required"), 400
 
         print(f"[ANVEO] Processing: load={load_number}, mc={mc_number}, caller={caller}",
               file=sys.stdout, flush=True)
