@@ -82,5 +82,29 @@ class SendMessageTests(unittest.TestCase):
         post.assert_not_called()
 
 
+class CurlTransportTests(unittest.TestCase):
+    def test_parses_status_and_body(self):
+        fake = mock.Mock(returncode=0, stdout=b'{"ok":true}\n200', stderr=b"")
+        with mock.patch.object(tg.subprocess, "run", return_value=fake) as run:
+            reply = tg._post_with_curl("https://example.test/x", '{"a":1}')
+        self.assertTrue(reply.ok)
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.text, '{"ok":true}')
+        self.assertIn("-4", run.call_args[0][0])
+
+    def test_curl_failure_raises_so_send_retries(self):
+        fake = mock.Mock(returncode=28, stdout=b"", stderr=b"timeout")
+        with mock.patch.object(tg.subprocess, "run", return_value=fake):
+            with self.assertRaises(OSError):
+                tg._post_with_curl("https://example.test/x", "{}")
+
+    def test_http_error_status_is_not_ok(self):
+        fake = mock.Mock(returncode=0, stdout=b'{"ok":false}\n400', stderr=b"")
+        with mock.patch.object(tg.subprocess, "run", return_value=fake):
+            reply = tg._post_with_curl("https://example.test/x", "{}")
+        self.assertFalse(reply.ok)
+        self.assertEqual(reply.status_code, 400)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,14 +1,37 @@
+import json
+import shutil
+import subprocess
 import threading
 import time
+from collections import namedtuple
 
 import requests
 
 from settings import data_dir, env
 
-# Отправка в Telegram не должна зависать: DNS и сокет не ограничены таймаутом
-# requests, поэтому весь запрос идёт в потоке с жёстким дедлайном.
+# Отправка в Telegram не должна зависать: весь запрос идёт в потоке с жёстким дедлайном.
 SEND_DEADLINE_SECONDS = 20
 SEND_ATTEMPTS = 3
+
+Reply = namedtuple("Reply", "ok status_code text")
+
+
+def _post_with_curl(url, payload):
+    """POST JSON через curl. Таймаут и сеть ограничены самим curl, IPv4 принудительно.
+    Тело читаем из stdin, чтобы не светить текст сообщения в списке процессов."""
+    result = subprocess.run(
+        ["curl", "-4", "-sS", "--max-time", "15",
+         "-H", "Content-Type: application/json",
+         "--data-binary", "@-", "-w", "\n%{http_code}", url],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        timeout=20,
+    )
+    if result.returncode != 0:
+        raise OSError(f"curl exit {result.returncode}: {result.stderr.decode(errors='replace')[:200]}")
+    body, _, status = result.stdout.decode("utf-8", errors="replace").rpartition("\n")
+    status_code = int(status.strip() or 0)
+    return Reply(200 <= status_code < 300, status_code, body)
 
 
 class Telegram:
@@ -20,11 +43,20 @@ class Telegram:
         return f"https://api.telegram.org/bot{self.token}/{method}"
 
     def _post_once(self, chat_id, text):
-        return requests.post(
+        """Один запрос к Telegram. Возвращает Reply(ok, status_code, text).
+        Основной путь: curl в отдельном процессе. В работающем процессе приложения
+        HTTP-запросы из фоновых потоков зависали без ответа, а curl этого не имеет.
+        Если curl нет, используется requests."""
+        payload = json.dumps({"chat_id": chat_id, "text": text[:4000]})
+        if shutil.which("curl"):
+            return _post_with_curl(self._url("sendMessage"), payload)
+        response = requests.post(
             self._url("sendMessage"),
-            json={"chat_id": chat_id, "text": text[:4000]},
+            data=payload.encode("utf-8"),
+            headers={"Content-Type": "application/json"},
             timeout=15,
         )
+        return Reply(response.ok, response.status_code, response.text)
 
     def send_message(self, chat_id, text):
         """Возвращает True, если Telegram принял сообщение. Не зависает дольше
