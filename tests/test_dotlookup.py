@@ -82,6 +82,20 @@ class DotLookupTests(unittest.TestCase):
                 self.assertIsNone(self.client.lookup("1151989"))
         get.assert_not_called()
 
+    def test_hanging_lookup_returns_error_at_deadline(self):
+        import time as _time
+        client = dotlookup_lookup.DotLookup(base_url="https://api.test/v1", deadline=0.2)
+        with mock.patch.object(client, "_fetch", side_effect=lambda mc: _time.sleep(3)):
+            started = _time.time()
+            out = client.lookup("1151989")
+            elapsed = _time.time() - started
+        self.assertIn("error", out)
+        self.assertLess(elapsed, 1.5)
+        # зависший результат не кешируется: следующий вызов снова идёт в сеть
+        with mock.patch.object(client, "_fetch", return_value={"found": False}) as fetch:
+            self.assertEqual(client.lookup("1151989"), {"found": False})
+        fetch.assert_called_once()
+
     def test_empty_mc_returns_none(self):
         with mock.patch.object(dotlookup_lookup.requests, "get") as get:
             self.assertIsNone(self.client.lookup("0000"))

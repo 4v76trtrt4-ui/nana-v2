@@ -16,6 +16,7 @@
 
 import re
 import sys
+import threading
 import time
 
 import requests
@@ -24,6 +25,9 @@ from settings import env
 
 DEFAULT_API_URL = "https://api.dotlookup.dev/v1"
 TIMEOUT_SECONDS = 6
+# Жёсткий дедлайн на весь поиск: requests-таймаут не ограничивает DNS-поиск,
+# из-за которого звонки раньше зависали до отправки в Telegram.
+DEADLINE_SECONDS = 5
 CACHE_TTL_SECONDS = 3600
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
@@ -56,9 +60,10 @@ def _unique(items):
 
 
 class DotLookup:
-    def __init__(self, base_url=None, timeout=TIMEOUT_SECONDS):
+    def __init__(self, base_url=None, timeout=TIMEOUT_SECONDS, deadline=DEADLINE_SECONDS):
         self._base_url = base_url
         self._timeout = timeout
+        self._deadline = deadline
         self._cache = {}
 
     def configured(self):
@@ -127,12 +132,30 @@ class DotLookup:
         if cached and time.time() - cached[0] < CACHE_TTL_SECONDS:
             return dict(cached[1])
 
-        try:
-            result = self._fetch(mc)
-        except (requests.RequestException, RuntimeError, ValueError) as error:
+        outcome = {}
+
+        def worker():
+            try:
+                outcome["result"] = self._fetch(mc)
+            except Exception as error:  # любая ошибка -> отчёт, а не падение звонка
+                outcome["error"] = error
+
+        # Поток daemon: если DNS или сокет зависли, звонок не ждёт их дольше дедлайна.
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        thread.join(self._deadline)
+
+        if thread.is_alive():
+            print(f"[DOTLOOKUP] no answer within {self._deadline}s for mc={mc}",
+                  file=sys.stderr, flush=True)
+            return {"error": f"нет ответа за {self._deadline} с"}
+
+        if "error" in outcome:
+            error = outcome["error"]
             print(f"[DOTLOOKUP] lookup failed for mc={mc}: {error}", file=sys.stderr, flush=True)
             return {"error": str(error)[:200]}
 
+        result = outcome["result"]
         self._cache[mc] = (time.time(), result)
         return dict(result)
 
