@@ -190,5 +190,144 @@ class CallMessageTests(unittest.TestCase):
         self.assertIn("DotLookup недоступен", telegram.sent[0])
 
 
+class RoutingTests(unittest.TestCase):
+    """Куда уходит звонок: только по load. Архив и DotLookup на маршрут не влияют."""
+
+    class Store:
+        def __init__(self, groups):
+            self.groups = groups
+
+        def groups_for_load(self, load):
+            return self.groups.get(load, [])
+
+        def log_call(self, *args):
+            pass
+
+    class Telegram:
+        def __init__(self):
+            self.sent = []
+
+        def send_message(self, chat_id, text):
+            self.sent.append((chat_id, text))
+            return True
+
+    class Broker:
+        def lookup(self, mc):
+            return None
+
+    def run_call(self, load, archive, external, groups):
+        telegram = self.Telegram()
+        with mock.patch.object(webhook_server.carrier_archive, "lookup", return_value=archive), \
+                mock.patch.object(webhook_server.dotlookup_client, "lookup", return_value=external), \
+                mock.patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "569458347"}):
+            result = webhook_server.process_call(
+                self.Store(groups), telegram, self.Broker(), load, "1151989", "")
+        return result, telegram.sent
+
+    def test_registered_load_goes_to_group_even_without_any_info(self):
+        groups = {"104": [{"chat_id": -100123, "pickup_city": "", "delivery_city": ""}]}
+        result, sent = self.run_call("104", None, {"found": False}, groups)
+        self.assertEqual(result, (1, None))
+        self.assertEqual([chat for chat, _ in sent], [-100123])
+
+    def test_registered_load_goes_to_group_with_archive_and_dotlookup(self):
+        groups = {"104": [{"chat_id": -100123, "pickup_city": "", "delivery_city": ""}]}
+        archive = {"name": "OUR", "emails": ["o@x.com"], "phones": []}
+        external = {"name": "EXT", "emails": ["e@x.com"], "phones": []}
+        result, sent = self.run_call("104", archive, external, groups)
+        self.assertEqual(result, (1, None))
+        self.assertEqual([chat for chat, _ in sent], [-100123])
+
+    def test_no_load_goes_to_personal_chat_without_any_info(self):
+        result, sent = self.run_call("", None, {"found": False}, {})
+        self.assertEqual(result, (1, None))
+        self.assertEqual([chat for chat, _ in sent], ["569458347"])
+        self.assertIn("Load # was not provided", sent[0][1])
+
+    def test_unregistered_load_goes_to_personal_chat(self):
+        result, sent = self.run_call("455", None, {"error": "HTTP 500"}, {})
+        self.assertEqual(result, (1, None))
+        self.assertEqual([chat for chat, _ in sent], ["569458347"])
+        self.assertIn("Load #455 is not registered", sent[0][1])
+
+
+class HttpRoutingTests(unittest.TestCase):
+    """Правила маршрута через HTTP: группа по load, иначе личка через бота."""
+
+    class Store:
+        def __init__(self, groups):
+            self.groups = groups
+
+        def groups_for_load(self, load):
+            return self.groups.get(load, [])
+
+        def log_call(self, *args):
+            pass
+
+    class Telegram:
+        def __init__(self):
+            self.sent = []
+
+        def send_message(self, chat_id, text):
+            self.sent.append((chat_id, text))
+            return True
+
+    class Broker:
+        def __init__(self):
+            self.calls = []
+
+        def lookup(self, mc):
+            self.calls.append(mc)
+            return None
+
+    def setUp(self):
+        self.tg = self.Telegram()
+        self.broker = self.Broker()
+        self.groups = {"104": [{"chat_id": -100555, "pickup_city": "", "delivery_city": ""}]}
+        app = webhook_server.create_app(self.Store(self.groups), self.tg, self.broker)
+        self.client = app.test_client()
+        self.patches = [
+            mock.patch.object(webhook_server.carrier_archive, "lookup", return_value=None),
+            mock.patch.object(webhook_server.dotlookup_client, "lookup", return_value=None),
+            mock.patch.dict(os.environ, {"TELEGRAM_CHAT_ID": "569458347"}),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self):
+        for patch in self.patches:
+            patch.stop()
+
+    def get(self, query):
+        return self.client.get(f"/anveo/call?key=s3cret&{query}")
+
+    def test_registered_load_without_mc_goes_to_group(self):
+        response = self.get("load_number=104&mc_number=&caller_number=15551230000")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([chat for chat, _ in self.tg.sent], [-100555])
+        self.assertIn("MC #: not provided", self.tg.sent[0][1])
+        self.assertEqual(self.broker.calls, [])
+
+    def test_load_without_number_goes_to_personal_chat(self):
+        response = self.get("mc_number=1151989&caller_number=15551230000")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([chat for chat, _ in self.tg.sent], ["569458347"])
+        self.assertIn("Load # was not provided", self.tg.sent[0][1])
+
+    def test_nothing_but_caller_goes_to_personal_chat(self):
+        response = self.get("load_number=UNDEFINED+VARIABLE&mc_number=UNDEFINED+VARIABLE&caller_number=15551230000")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([chat for chat, _ in self.tg.sent], ["569458347"])
+        text = self.tg.sent[0][1]
+        self.assertIn("Load # was not provided", text)
+        self.assertIn("MC #: not provided", text)
+        self.assertIn("Caller: 15551230000", text)
+        self.assertEqual(self.broker.calls, [])
+
+    def test_mc_without_load_and_unregistered_load_go_to_personal_chat(self):
+        self.assertEqual(self.get("load_number=999&mc_number=1151989").status_code, 200)
+        self.assertEqual([chat for chat, _ in self.tg.sent], ["569458347"])
+        self.assertIn("Load #999 is not registered", self.tg.sent[0][1])
+
 if __name__ == "__main__":
     unittest.main()

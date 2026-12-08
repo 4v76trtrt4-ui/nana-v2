@@ -20,7 +20,7 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered,
     if route:
         lines.append(f"Route: {route}")
 
-    lines.append(f"MC #: {mc_number}")
+    lines.append(f"MC #: {mc_number or 'not provided'}")
 
     if caller:
         lines.append(f"Caller: {caller}")
@@ -31,6 +31,10 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered,
         lines += ["", "⚠️ Load # was not provided in the call."]
 
     lines.append("")
+
+    if not mc_number:
+        lines.append("ℹ️ MC не указан, контакты не искались.")
+        return "\n".join(lines)
 
     if broker is None:
         lines.append("ℹ️ Broker lookup is not configured.")
@@ -77,7 +81,7 @@ def process_call(store, telegram, broker, load_number, mc_number, caller):
     """Ищет группы по load, контакты по MC и отправляет в Telegram.
     Возвращает (сколько групп получили сообщение, текст ошибки или None)."""
     groups = store.groups_for_load(load_number) if load_number else []
-    broker_result = broker.lookup(mc_number)
+    broker_result = broker.lookup(mc_number) if mc_number else None
     try:
         archive_result = carrier_archive.lookup(mc_number)
     except Exception as error:  # архив не должен ломать звонок
@@ -161,7 +165,7 @@ def create_app(store, telegram, broker, run_async=None):
 
         # Anveo может отправить 4-8 цифр. Убираем нули спереди, но проверяем что не пусто.
         if mc_raw and "$[" not in str(mc_raw):  # Игнорируем буквальные $[MC]$ переменные
-            mc_number = clean_digits(mc_raw).lstrip("0") or clean_digits(mc_raw)
+            mc_number = clean_digits(mc_raw).lstrip("0")  # пусто = MC не указан (UNDEFINED, 0000)
         else:
             mc_number = ""
 
@@ -171,11 +175,11 @@ def create_app(store, telegram, broker, run_async=None):
         print(f"[ANVEO] CALL: load={load_number} mc={mc_number} caller={caller} raw_mc={mc_raw}",
               file=sys.stdout, flush=True)
 
-        # load_number необязателен: звонок без load всё равно уходит в дефолтный чат
+        # Ни load, ни MC не обязательны: любой звонок уходит в группу (если load
+        # зарегистрирован) или в личку через бота. Без MC контакты не ищутся.
         if not mc_number:
-            print(f"[ANVEO] REJECTED: empty mc_number (load={load_number})",
+            print(f"[ANVEO] NO MC: load={load_number} caller={caller}",
                   file=sys.stdout, flush=True)
-            return jsonify(error="mc_number is required"), 400
 
         print(f"[ANVEO] Processing: load={load_number}, mc={mc_number}, caller={caller}",
               file=sys.stdout, flush=True)

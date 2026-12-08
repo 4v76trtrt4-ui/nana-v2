@@ -117,8 +117,12 @@ class WebhookTests(unittest.TestCase):
         self.assertEqual(self.call({"load_number": "1", "mc_number": "2"}, key="bad").status_code, 401)
         self.assertEqual(self.tg.sent, [])
 
-    def test_missing_fields(self):
-        self.assertEqual(self.call({"load_number": "1"}).status_code, 400)
+    def test_missing_mc_still_sends_message(self):
+        self.tg.sent.clear()
+        self.assertEqual(self.call({"load_number": "1"}).status_code, 200)
+        self.assertEqual(len(self.tg.sent), 1)
+        self.assertIn("MC #: not provided", self.tg.sent[0][1])
+        self.assertIn("MC не указан", self.tg.sent[0][1])
 
     def test_goes_to_registered_group_with_contacts(self):
         self.store.register("12345", -100, "Group A", {
@@ -158,7 +162,9 @@ class WebhookTests(unittest.TestCase):
     def test_mc_leading_zeros_removed(self):
         self.client.get("/anveo/call?key=s3cret&load_number=123&mc_number=00456789")
         self.assertIn("MC #: 456789", self.tg.sent[0][1])
-        self.assertEqual(self.client.get("/anveo/call?key=s3cret&load_number=123&mc_number=00000000").status_code, 400)
+        self.tg.sent.clear()
+        self.assertEqual(self.client.get("/anveo/call?key=s3cret&load_number=123&mc_number=00000000").status_code, 200)
+        self.assertIn("MC #: not provided", self.tg.sent[0][1])
 
     def test_broker_not_configured_and_error(self):
         for result, expected in ((None, "not configured"), ({"error": "HTTP 500"}, "HTTP 500")):
