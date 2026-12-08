@@ -14,14 +14,40 @@
   {"name", "emails", "phones", "dot_number"}  найденная компания
 """
 
+import json
 import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
+from urllib.parse import urlencode
 
 import requests
 
 from settings import env
+
+# В работающем процессе приложения HTTP-запросы из фоновых потоков не отвечали
+# (то же было с Telegram). Поэтому запрос идёт через curl в отдельном процессе.
+# Если curl нет, используется requests.
+USE_CURL = shutil.which("curl") is not None
+
+
+def _curl_get_json(url, params, timeout):
+    full_url = url + ("?" + urlencode(params) if params else "")
+    result = subprocess.run(
+        ["curl", "-4", "-sS", "--max-time", str(max(1, int(timeout))),
+         "-H", "Accept: application/json", "-w", "\n%{http_code}", full_url],
+        capture_output=True,
+        timeout=timeout + 5,
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"curl exit {result.returncode}")
+    body, _, status = result.stdout.decode("utf-8", errors="replace").rpartition("\n")
+    status_code = int(status.strip() or 0)
+    if not 200 <= status_code < 300:
+        raise RuntimeError(f"HTTP {status_code}")
+    return json.loads(body)
 
 DEFAULT_API_URL = "https://api.dotlookup.dev/v1"
 TIMEOUT_SECONDS = 6
@@ -73,6 +99,8 @@ class DotLookup:
         return (self._base_url or env("DOTLOOKUP_API_URL") or DEFAULT_API_URL).rstrip("/")
 
     def _get_json(self, url, params=None):
+        if USE_CURL:
+            return _curl_get_json(url, params, self._timeout)
         response = requests.get(url, params=params, timeout=self._timeout,
                                 headers={"Accept": "application/json"})
         if not response.ok:

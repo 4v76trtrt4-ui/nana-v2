@@ -14,6 +14,9 @@ import dotlookup_lookup  # noqa: E402
 import requests  # noqa: E402
 import webhook_server  # noqa: E402
 
+# Большинство тестов ниже мокают requests.get; путь через curl проверяется отдельно.
+dotlookup_lookup.USE_CURL = False
+
 
 def response(payload, status=200):
     r = mock.Mock(ok=status < 400, status_code=status)
@@ -390,6 +393,41 @@ class FallbackResendTests(unittest.TestCase):
         external.assert_not_called()
         text = telegram.send_message.call_args[0][1]
         self.assertIn("Повторная отправка: контакты не искались", text)
+
+
+
+
+class CurlPathTests(unittest.TestCase):
+    def test_curl_get_parses_json_and_builds_url(self):
+        fake = mock.Mock(returncode=0, stdout=b'{"data": []}\n200', stderr=b"")
+        with mock.patch.object(dotlookup_lookup.subprocess, "run", return_value=fake) as run:
+            data = dotlookup_lookup._curl_get_json(
+                "https://api.example.test/v1/carriers/search", {"mc_number": "123"}, 6)
+        self.assertEqual(data, {"data": []})
+        args = run.call_args[0][0]
+        self.assertIn("-4", args)
+        self.assertEqual(args[-1], "https://api.example.test/v1/carriers/search?mc_number=123")
+
+    def test_curl_http_error_raises(self):
+        fake = mock.Mock(returncode=0, stdout=b"oops\n500", stderr=b"")
+        with mock.patch.object(dotlookup_lookup.subprocess, "run", return_value=fake):
+            with self.assertRaises(RuntimeError):
+                dotlookup_lookup._curl_get_json("https://api.example.test/x", None, 6)
+
+    def test_curl_failure_raises(self):
+        fake = mock.Mock(returncode=28, stdout=b"", stderr=b"timeout")
+        with mock.patch.object(dotlookup_lookup.subprocess, "run", return_value=fake):
+            with self.assertRaises(RuntimeError):
+                dotlookup_lookup._curl_get_json("https://api.example.test/x", None, 6)
+
+    def test_get_json_uses_curl_when_enabled(self):
+        client = dotlookup_lookup.DotLookup(base_url="https://api.example.test/v1")
+        with mock.patch.object(dotlookup_lookup, "USE_CURL", True), \
+                mock.patch.object(dotlookup_lookup, "_curl_get_json", return_value={"ok": 1}) as curl, \
+                mock.patch.object(dotlookup_lookup.requests, "get") as get:
+            self.assertEqual(client._get_json("https://api.example.test/v1/x", {"a": "b"}), {"ok": 1})
+        curl.assert_called_once()
+        get.assert_not_called()
 
 
 if __name__ == "__main__":
