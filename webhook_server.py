@@ -161,8 +161,13 @@ def process_call(store, telegram, broker, load_number, mc_number, caller, lookup
     return sent, None
 
 
+def _start_background(func, *args):
+    threading.Thread(target=func, args=args, daemon=True).start()
+
+
 def create_app(store, telegram, broker, run_async=None):
     app = Flask(__name__)
+    start_background = run_async or _start_background
 
     def handle_call(load_number, mc_number, caller):
         return process_call(store, telegram, broker, load_number, mc_number, caller)
@@ -183,6 +188,32 @@ def create_app(store, telegram, broker, run_async=None):
     @app.get("/health")
     def health():
         return jsonify(status="ok")
+
+    def handle_call_with_fallback(load_number, mc_number, caller):
+        """Работает в фоне: поиск контактов и отправка с дедлайном и повтором без поиска."""
+        import sys
+        result, problem = run_with_deadline(
+            lambda: handle_call(load_number, mc_number, caller), FIRST_ATTEMPT_SECONDS)
+        if problem == "timeout":
+            print(f"[ANVEO] FIRST ATTEMPT TIMEOUT after {FIRST_ATTEMPT_SECONDS}s, "
+                  f"resending without lookups", file=sys.stdout, flush=True)
+            result, problem = run_with_deadline(
+                lambda: process_call(store, telegram, broker, load_number, mc_number,
+                                     caller, lookups=False),
+                FALLBACK_SECONDS)
+            if problem:
+                print(f"[ANVEO] FALLBACK FAILED: {problem}", file=sys.stdout, flush=True)
+                return
+        elif problem:
+            print(f"[ANVEO] FAILED: {problem}", file=sys.stdout, flush=True)
+            return
+
+        sent, error = result
+        print(f"[ANVEO] Result: sent={sent}, error={error}", file=sys.stdout, flush=True)
+        if error:
+            print(f"[ANVEO] FAILED: {error}", file=sys.stdout, flush=True)
+            return
+        print(f"[ANVEO] SUCCESS: Sent to {sent} groups", file=sys.stdout, flush=True)
 
     @app.route("/zoom/call", methods=["GET", "POST"])
     @app.route("/anveo/call", methods=["GET", "POST"])
@@ -225,33 +256,8 @@ def create_app(store, telegram, broker, run_async=None):
         print(f"[ANVEO] Processing: load={load_number}, mc={mc_number}, caller={caller}",
               file=sys.stdout, flush=True)
 
-        result, problem = run_with_deadline(
-            lambda: handle_call(load_number, mc_number, caller), FIRST_ATTEMPT_SECONDS)
-        if problem == "timeout":
-            print(f"[ANVEO] FIRST ATTEMPT TIMEOUT after {FIRST_ATTEMPT_SECONDS}s, "
-                  f"resending without lookups", file=sys.stdout, flush=True)
-            result, problem = run_with_deadline(
-                lambda: process_call(store, telegram, broker, load_number, mc_number,
-                                     caller, lookups=False),
-                FALLBACK_SECONDS)
-            if problem:
-                print(f"[ANVEO] FALLBACK FAILED: {problem}", file=sys.stdout, flush=True)
-                return jsonify(error="call processing timed out"), 504
-        elif problem:
-            print(f"[ANVEO] FAILED: {problem}", file=sys.stdout, flush=True)
-            return jsonify(error="call processing failed"), 500
-
-        sent, error = result
-        print(f"[ANVEO] Result: sent={sent}, error={error}", file=sys.stdout, flush=True)
-
-        if error == "telegram failed":
-            print(f"[ANVEO] FAILED: Telegram send error", file=sys.stdout, flush=True)
-            return jsonify(error=error), 502
-        if error:
-            print(f"[ANVEO] FAILED: {error}", file=sys.stdout, flush=True)
-            return jsonify(error=error), 404
-
-        print(f"[ANVEO] SUCCESS: Sent to {sent} groups", file=sys.stdout, flush=True)
-        return jsonify(status="sent", groups=sent)
+        # Ответ Anveo отдаём сразу: звонок не должен ждать Telegram или DotLookup.
+        start_background(handle_call_with_fallback, load_number, mc_number, caller)
+        return jsonify(status="accepted")
 
     return app

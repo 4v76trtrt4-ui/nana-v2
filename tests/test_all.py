@@ -107,7 +107,7 @@ class WebhookTests(unittest.TestCase):
             "emails": ["a@acme.com", "b@acme.com"],
             "phones": ["(555) 123-4567"],
         }
-        self.app = create_app(self.store, self.tg, FakeBroker(self.contacts))
+        self.app = create_app(self.store, self.tg, FakeBroker(self.contacts), run_async=lambda func, *args: func(*args))
         self.client = self.app.test_client()
 
     def call(self, body, key="s3cret"):
@@ -169,7 +169,7 @@ class WebhookTests(unittest.TestCase):
     def test_broker_not_configured_and_error(self):
         for result, expected in ((None, "not configured"), ({"error": "HTTP 500"}, "HTTP 500")):
             self.tg.sent.clear()
-            client = create_app(self.store, self.tg, FakeBroker(result)).test_client()
+            client = create_app(self.store, self.tg, FakeBroker(result), run_async=lambda func, *args: func(*args)).test_client()
             client.post("/zoom/call?key=s3cret", json={"load_number": "1", "mc_number": "2"})
             self.assertIn(expected, self.tg.sent[0][1])
 

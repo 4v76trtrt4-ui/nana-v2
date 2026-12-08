@@ -284,7 +284,7 @@ class HttpRoutingTests(unittest.TestCase):
         self.tg = self.Telegram()
         self.broker = self.Broker()
         self.groups = {"104": [{"chat_id": -100555, "pickup_city": "", "delivery_city": ""}]}
-        app = webhook_server.create_app(self.Store(self.groups), self.tg, self.broker)
+        app = webhook_server.create_app(self.Store(self.groups), self.tg, self.broker, run_async=lambda func, *args: func(*args))
         self.client = app.test_client()
         self.patches = [
             mock.patch.object(webhook_server.carrier_archive, "lookup", return_value=None),
@@ -328,6 +328,29 @@ class HttpRoutingTests(unittest.TestCase):
         self.assertEqual(self.get("load_number=999&mc_number=1151989").status_code, 200)
         self.assertEqual([chat for chat, _ in self.tg.sent], ["569458347"])
         self.assertIn("Load #999 is not registered", self.tg.sent[0][1])
+
+class AsyncAnveoResponseTests(unittest.TestCase):
+    """Anveo получает ответ сразу; Telegram и контакты обрабатываются в фоне."""
+
+    def test_response_before_background_work(self):
+        tg = HttpRoutingTests.Telegram()
+        pending = []
+        app = webhook_server.create_app(
+            HttpRoutingTests.Store({"104": [{"chat_id": -100555, "pickup_city": "", "delivery_city": ""}]}),
+            tg, HttpRoutingTests.Broker(),
+            run_async=lambda func, *args: pending.append((func, args)))
+        with mock.patch.dict(os.environ, {"WEBHOOK_SECRET": "s3cret", "TELEGRAM_CHAT_ID": "569458347"}), \
+             mock.patch.object(webhook_server.carrier_archive, "lookup", return_value=None), \
+             mock.patch.object(webhook_server.dotlookup_client, "lookup", return_value=None):
+            response = app.test_client().get("/anveo/call?key=s3cret&load_number=104&mc_number=123&caller_number=1")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json(), {"status": "accepted"})
+            self.assertEqual(tg.sent, [])  # до фоновой работы в Telegram ничего не ушло
+            self.assertEqual(len(pending), 1)
+            func, args = pending[0]
+            func(*args)
+        self.assertEqual([chat for chat, _ in tg.sent], [-100555])
+
 
 class RunWithDeadlineTests(unittest.TestCase):
     def test_returns_result(self):
