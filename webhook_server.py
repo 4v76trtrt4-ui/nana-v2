@@ -1,5 +1,7 @@
 import hmac
 import re
+import sys
+import threading
 
 from flask import Flask, jsonify, request
 
@@ -7,6 +9,11 @@ from bot import format_route
 from carrier_archive import archive as carrier_archive
 from dotlookup_lookup import dotlookup as dotlookup_client
 from settings import env
+
+# Обработка звонка не должна держать Anveo дольше этого срока. Если первая попытка
+# не закончилась, звонок отправляется повторно без поиска контактов.
+FIRST_ATTEMPT_SECONDS = 12
+FALLBACK_SECONDS = 10
 
 
 def clean_digits(value):
@@ -77,21 +84,51 @@ def build_message(load_number, mc_number, caller, route, broker, unregistered,
     return "\n".join(lines)
 
 
-def process_call(store, telegram, broker, load_number, mc_number, caller):
+def run_with_deadline(function, seconds):
+    """Запускает функцию в потоке. Возвращает (результат, None), ("timeout", None) или (None, ошибка)."""
+    outcome = {}
+
+    def worker():
+        try:
+            outcome["result"] = function()
+        except Exception as error:
+            outcome["error"] = error
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        return None, "timeout"
+    if "error" in outcome:
+        return None, f"error: {outcome['error']}"
+    return outcome["result"], None
+
+
+def process_call(store, telegram, broker, load_number, mc_number, caller, lookups=True):
     """Ищет группы по load, контакты по MC и отправляет в Telegram.
+    lookups=False: без поиска контактов (повторная отправка).
     Возвращает (сколько групп получили сообщение, текст ошибки или None)."""
+    print(f"[CALL] start load={load_number} mc={mc_number} lookups={lookups}", flush=True)
     groups = store.groups_for_load(load_number) if load_number else []
-    broker_result = broker.lookup(mc_number) if mc_number else None
-    try:
-        archive_result = carrier_archive.lookup(mc_number)
-    except Exception as error:  # архив не должен ломать звонок
-        print(f"[ARCHIVE] lookup failed: {error}", flush=True)
-        archive_result = None
-    try:
-        external_result = dotlookup_client.lookup(mc_number)  # всегда, даже если в архиве есть
-    except Exception as error:  # внешний источник не должен ломать звонок
-        print(f"[DOTLOOKUP] lookup crashed: {error}", flush=True)
-        external_result = {"error": "внутренняя ошибка"}
+    print(f"[CALL] groups={len(groups)}", flush=True)
+
+    broker_result = None
+    archive_result = None
+    external_result = None
+    if lookups:
+        broker_result = broker.lookup(mc_number) if mc_number else None
+        print("[CALL] broker done", flush=True)
+        try:
+            archive_result = carrier_archive.lookup(mc_number)
+        except Exception as error:  # архив не должен ломать звонок
+            print(f"[ARCHIVE] lookup failed: {error}", flush=True)
+        print("[CALL] archive done", flush=True)
+        try:
+            external_result = dotlookup_client.lookup(mc_number)  # всегда, даже если в архиве есть
+        except Exception as error:  # внешний источник не должен ломать звонок
+            print(f"[DOTLOOKUP] lookup crashed: {error}", flush=True)
+            external_result = {"error": "внутренняя ошибка"}
+        print("[CALL] dotlookup done", flush=True)
 
     if groups:
         targets = [(group["chat_id"], format_route(group)) for group in groups]
@@ -109,8 +146,12 @@ def process_call(store, telegram, broker, load_number, mc_number, caller):
             load_number, mc_number, caller, route, broker_result, unregistered=not groups,
             archive_info=archive_result, external_info=external_result,
         )
+        if not lookups:
+            text = "⚠️ Повторная отправка: контакты не искались\n\n" + text
+        print(f"[CALL] sending to chat={chat_id}", flush=True)
         if telegram.send_message(chat_id, text):
             sent += 1
+        print(f"[CALL] send returned, sent={sent}", flush=True)
 
     store.log_call(load_number, mc_number, caller, sent)
 
@@ -184,8 +225,23 @@ def create_app(store, telegram, broker, run_async=None):
         print(f"[ANVEO] Processing: load={load_number}, mc={mc_number}, caller={caller}",
               file=sys.stdout, flush=True)
 
-        sent, error = handle_call(load_number, mc_number, caller)
+        result, problem = run_with_deadline(
+            lambda: handle_call(load_number, mc_number, caller), FIRST_ATTEMPT_SECONDS)
+        if problem == "timeout":
+            print(f"[ANVEO] FIRST ATTEMPT TIMEOUT after {FIRST_ATTEMPT_SECONDS}s, "
+                  f"resending without lookups", file=sys.stdout, flush=True)
+            result, problem = run_with_deadline(
+                lambda: process_call(store, telegram, broker, load_number, mc_number,
+                                     caller, lookups=False),
+                FALLBACK_SECONDS)
+            if problem:
+                print(f"[ANVEO] FALLBACK FAILED: {problem}", file=sys.stdout, flush=True)
+                return jsonify(error="call processing timed out"), 504
+        elif problem:
+            print(f"[ANVEO] FAILED: {problem}", file=sys.stdout, flush=True)
+            return jsonify(error="call processing failed"), 500
 
+        sent, error = result
         print(f"[ANVEO] Result: sent={sent}, error={error}", file=sys.stdout, flush=True)
 
         if error == "telegram failed":

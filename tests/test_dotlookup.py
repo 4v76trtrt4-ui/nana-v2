@@ -329,5 +329,45 @@ class HttpRoutingTests(unittest.TestCase):
         self.assertEqual([chat for chat, _ in self.tg.sent], ["569458347"])
         self.assertIn("Load #999 is not registered", self.tg.sent[0][1])
 
+class RunWithDeadlineTests(unittest.TestCase):
+    def test_returns_result(self):
+        self.assertEqual(webhook_server.run_with_deadline(lambda: 42, 2), (42, None))
+
+    def test_reports_exception(self):
+        def boom():
+            raise ValueError("bad")
+        result, problem = webhook_server.run_with_deadline(boom, 2)
+        self.assertIsNone(result)
+        self.assertIn("bad", problem)
+
+    def test_times_out_on_hang(self):
+        import threading
+        release = threading.Event()
+        self.addCleanup(release.set)
+        result, problem = webhook_server.run_with_deadline(lambda: release.wait(5), 0.2)
+        self.assertEqual((result, problem), (None, "timeout"))
+
+
+class FallbackResendTests(unittest.TestCase):
+    """Если первая попытка звонка зависла, отправляется повторное сообщение без поиска контактов."""
+
+    def test_lookups_false_skips_lookups_and_marks_message(self):
+        store = mock.Mock()
+        store.groups_for_load.return_value = []
+        telegram = mock.Mock()
+        telegram.send_message.return_value = True
+        broker = mock.Mock()
+        with mock.patch.object(webhook_server.carrier_archive, "lookup") as archive, \
+             mock.patch.object(webhook_server.dotlookup_client, "lookup") as external:
+            sent, error = webhook_server.process_call(
+                store, telegram, broker, "123", "456", "+1555", lookups=False)
+        self.assertEqual((sent, error), (1, None))
+        broker.lookup.assert_not_called()
+        archive.assert_not_called()
+        external.assert_not_called()
+        text = telegram.send_message.call_args[0][1]
+        self.assertIn("Повторная отправка: контакты не искались", text)
+
+
 if __name__ == "__main__":
     unittest.main()
